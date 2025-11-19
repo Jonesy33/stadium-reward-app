@@ -61,6 +61,11 @@ public interface SRAppRepository {
 			@Result(column="rule_formula", property="ruleFormula")}
 	)
 	public List<SRAppPriorityRule> findPriorityRules();
+
+    // insert a reward result row
+    @Insert("INSERT INTO reward_result (fan_id, stand_id, seat_id, rewarded_at) VALUES (#{fanId}, #{standId}, #{seatId}, #{rewardedAt})")
+    @Options(useGeneratedKeys=true, keyProperty="rewardId", keyColumn="reward_id")
+    public void saveRewardResult(SRAppRewardResult rr);
 	
 	@Select("SELECT * FROM reward_result")
 	@Results(id="RewardResultDataResults", value= {
