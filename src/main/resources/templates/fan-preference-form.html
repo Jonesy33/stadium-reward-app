@@ -1,0 +1,33 @@
+<html layout:decorate="~{/layout/bootstrap}">
+	<head>
+		<title>fan preference</title>
+	</head>
+
+	<div layout:fragment="content">
+	<table class="table table-hover">
+		<thead>
+			<tr> 
+				<th>First Name</th>
+				<th>Last Name</th>
+				<th>Email</th>
+				<th>Phone Number</th>
+				<th>First Occupation</th>
+				<th>Preferred Stand Position</th>
+				<th>Reservation Time</th>
+			</tr>
+		</thead>
+		<tbody>
+			<tr th:each="row: ${rows}">
+				<td th:text="${row.getFirstName()}"></td>
+				<td th:text="${row.getLastName()}"></td>
+				<td th:text="${row.getEmail()}"></td>
+				<td th:text="${row.getPhoneNumber()}"></td>
+				<td th:text="${row.getFirstOccupation()}"></td>
+				<td th:text="${row.getPreferredStand()}"></td>
+				<td th:text="${row.getReservationTime()}"></td>
+			</tr> 
+		</tbody>	
+	</table>	
+	</div>
+	<p layout:fragment="footer">this is fan preference footer.</p>
+</html>

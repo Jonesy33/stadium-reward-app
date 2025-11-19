@@ -1,0 +1,26 @@
+<html layout:decorate="~{/layout/bootstrap}">
+
+<div layout:fragment="content">
+	<table>
+		<thead> 
+			<tr>
+				<th>Stand Position</th>
+				<th>Number of Available Seats</th>
+				<th>Number of Preferred Seats</th>
+				<th>Discount Price of Tickets</th>
+				<th>Estimated Total Earnings</th>
+			</tr>
+		</thead>
+		<tbody>
+			<tr th:each="stand: ${stands}">
+				<td th:text="${stand.getPosition()}"></td>
+				<td th:text="${stand.getCountSeats()}"></td>
+				<td th:text="0"></td>
+				<td th:text="${stand.getDiscountPrice()}"></td>
+				<td th:text="0"></td>
+			</tr> 
+		</tbody>	
+	</table>
+</div>
+
+</html>

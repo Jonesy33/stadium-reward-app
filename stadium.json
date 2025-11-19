@@ -1,0 +1,44 @@
+{
+  "stands":[
+    {
+      "position": "East",
+      "reserved_seats": [
+        {"identifier": "E001"},
+        {"identifier": "E002"},
+        {"identifier": "E003"}
+      ],
+      "discount_price": "$10.00"
+    },
+    {
+      "position": "West",
+      "reserved_seats": [
+        {"identifier": "W501"},
+        {"identifier": "W502"},
+        {"identifier": "W503"}
+      ],
+      "discount_price": "$5.00"
+    },
+    {
+      "position": "South",
+      "reserved_seats": [
+        {"identifier": "S101"},
+        {"identifier": "S102"},
+        {"identifier": "S103"},
+        {"identifier": "S104"},
+        {"identifier": "S105"}
+      ],
+      "discount_price": "$2.00"
+    },
+    {
+      "position": "North",
+      "reserved_seats": [
+        {"identifier": "N601"},
+        {"identifier": "N602"},
+        {"identifier": "N603"},
+        {"identifier": "N604"},
+        {"identifier": "N605"}
+      ],
+      "discount_price": "$2.00"
+    }
+  ]
+}
