@@ -1,16 +1,20 @@
 package stadium.reward.app.mapper;
 
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Comparator;
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
+import java.time.Instant;
+import java.util.*;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.stream.Collectors;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+
+import stadium.reward.app.mapper.SRAppRepository;
+import stadium.reward.app.mapper.SRAppFan;
+import stadium.reward.app.mapper.SRAppSeat;
+import stadium.reward.app.mapper.SRAppStand;
+import stadium.reward.app.mapper.SRAppOccupation;
+import stadium.reward.app.mapper.SRAppRewardResult;
+import stadium.reward.app.mapper.SRAppPriorityRule;
 
 @Service
 public class Reward {
@@ -18,112 +22,186 @@ public class Reward {
     @Autowired
     private SRAppRepository repository;
 
-    // High-level selector: choose the right strategy based on stand name.
-     
-    public List<SRAppFan> rSelector() {
-        List<SRAppFan> fans = repository.findFans();
+    /**
+     * Top-level orchestration. For every stand:
+     *  - find eligible fans
+     *  - find reserved seats not yet rewarded
+     *  - if fans.size() <= seats -> everyone wins
+     *  - else apply priority rule for that stand
+     *  - assign seats arbitrarily (first available)
+     *  - persist reward_result rows (append-only)
+     */
+    public List<SRAppRewardResult> runRewards() {
+        List<SRAppFan> allFans = repository.findFans();
+        List<SRAppSeat> allSeats = repository.findSeats();
+        List<SRAppStand> allStands = repository.findStands();
+        List<SRAppOccupation> occupations = repository.findOccupations();
+        List<SRAppPriorityRule> priorityRules = repository.findPriorityRules();
+        List<SRAppRewardResult> existingRewards = repository.findRewardResults();
 
-        switch (stand.toUpperCase()) {
+        // Map occupationId -> fullName
+        Map<Integer, String> occupationMap = occupations.stream()
+            .collect(Collectors.toMap(SRAppOccupation::getOccupationId, SRAppOccupation::getFullName));
+
+        // Map ruleId -> formula (if you want data-driven rules)
+        Map<Integer, String> priorityRuleMap = priorityRules.stream()
+            .collect(Collectors.toMap(SRAppPriorityRule::getPriorityRuleId,
+                                      SRAppPriorityRule::getRuleFormula,
+                                      (a,b) -> a));
+
+        // Group fans by preferredStandId
+        Map<Integer, List<SRAppFan>> fansByStand = allFans.stream()
+            .collect(Collectors.groupingBy(SRAppFan::getPreferredStandId));
+
+        // Group seats by standId
+        Map<Integer, List<SRAppSeat>> seatsByStand = allSeats.stream()
+            .collect(Collectors.groupingBy(SRAppSeat::getStandId));
+
+        // Seats already used in reward_result -> exclude them
+        Set<Integer> usedSeatIds = existingRewards.stream()
+            .map(SRAppRewardResult::getSeatId)
+            .filter(Objects::nonNull)
+            .collect(Collectors.toSet());
+
+        List<SRAppRewardResult> newlyCreatedRewards = new ArrayList<>();
+
+        // Process each stand independently
+        for (SRAppStand stand : allStands) {
+            int standId = stand.getStandId();
+            List<SRAppFan> fans = fansByStand.getOrDefault(standId, Collections.emptyList());
+            // Eligible seats are those with isReserved == true and not used already
+            List<SRAppSeat> reservedSeats = seatsByStand.getOrDefault(standId, Collections.emptyList())
+                    .stream()
+                    .filter(s -> Boolean.TRUE.equals(s.isReserved())) // adjust getter as needed
+                    .filter(s -> !usedSeatIds.contains(s.getSeatId()))
+                    .collect(Collectors.toList());
+
+            int seatCount = reservedSeats.size();
+
+            if (seatCount == 0 || fans.isEmpty()) {
+                continue; // nothing to do for this stand
+            }
+
+            List<SRAppFan> winners;
+            // Determine rule formula: prefer rule from DB if present; fallback to stand position mapping
+            String ruleFormula = null;
+            if (stand.getPriorityRuleId() != null) {
+                ruleFormula = priorityRuleMap.get(stand.getPriorityRuleId());
+            }
+            if (ruleFormula == null || ruleFormula.isBlank()) {
+                ruleFormula = fallbackRuleFromStandPosition(stand.getStandPosition());
+            }
+
+            switch (ruleFormula.toUpperCase(Locale.ROOT)) {
+                case "FCFS":
+                case "FIRST_COME_FIRST_SERVED":
+                    winners = fcfs(fans, seatCount);
+                    break;
+                case "RANDOM":
+                    winners = randomlySelect(fans, seatCount);
+                    break;
+                case "WEIGHTED":
+                case "WEIGHTED_RANDOM":
+                    winners = weightedRandom(fans, seatCount, occupationMap);
+                    break;
+                default:
+                    // safe fallback
+                    winners = fcfs(fans, seatCount);
+            }
+
+            // Assign seats arbitrarily: pick first N reserved seats
+            for (int i = 0; i < winners.size() && i < reservedSeats.size(); i++) {
+                SRAppFan fan = winners.get(i);
+                SRAppSeat seat = reservedSeats.get(i);
+
+                SRAppRewardResult rr = new SRAppRewardResult();
+                // set fields -- pick whichever fields exist in your DTO
+                rr.setFanId(fan.getFanId());
+                rr.setSeatId(seat.getSeatId());
+
+                // persist (append-only)
+                repository.saveRewardResult(rr);
+                newlyCreatedRewards.add(rr);
+
+                // mark seat as used in-memory to avoid double-assigning during this run
+                usedSeatIds.add(seat.getSeatId());
+            }
+        }
+
+        return newlyCreatedRewards;
+    }
+
+    private String fallbackRuleFromStandPosition(String standPosition) {
+        if (standPosition == null) return "FCFS";
+        switch (standPosition.toUpperCase(Locale.ROOT)) {
             case "EAST":
             case "WEST":
-                return fcfs(fans, numSeats);               // First-Come-First-Served
-
+                return "FCFS";
             case "SOUTH":
-                return randomlySelect(fans, numSeats);     // Pure random
-
+                return "RANDOM";
             case "NORTH":
-                return weightedRandom(fans, numSeats);     // Weighted random
-
+                return "WEIGHTED";
             default:
-                // Fallback: just take up to numSeats in original order
-                int limit = Math.min(numSeats, fans.size());
-                return new ArrayList<>(fans.subList(0, limit));
+                return "FCFS";
         }
     }
 
-    // First-Come-First-Served (for East & West). Sort by reservationTime ascending and take the earliest numSeats fans.
-    
+    // First-Come-First-Served: sort by reservationTime ascending and take earliest N
     private List<SRAppFan> fcfs(List<SRAppFan> fans, int numSeats) {
-        // Make a copy so we don't modify the original list
         List<SRAppFan> sorted = new ArrayList<>(fans);
-
-        // Sort by reservationTime (earliest first)
         sorted.sort(Comparator.comparing(SRAppFan::getReservationTime));
-
-        // Protect against numSeats > list size
         int limit = Math.min(numSeats, sorted.size());
-
-        // Return a new list containing only the winners
         return new ArrayList<>(sorted.subList(0, limit));
     }
 
-     //Pure random selection (for South). Shuffle the list and return the first numSeats fans.
-     
+    // Pure random
     private List<SRAppFan> randomlySelect(List<SRAppFan> fans, int numSeats) {
-        // Copy so we don't shuffle the original list
         List<SRAppFan> shuffled = new ArrayList<>(fans);
-
-        // Randomize order in-place
         Collections.shuffle(shuffled);
-
-        // Ensure we don't go out of bounds
         int limit = Math.min(numSeats, shuffled.size());
-
-        // Return a new list with just the randomly chosen winners
         return new ArrayList<>(shuffled.subList(0, limit));
     }
 
-    // Weighted random selection (for North). Military fans get a higher chance (weight) of being selected.
-    
-    private List<SRAppFan> weightedRandom(List<SRAppFan> fans, int numSeats) {
-        if (fans.isEmpty()) {
-            return List.of();
-        }
+    // Weighted random: military => 4x tickets; others 1x
+    private List<SRAppFan> weightedRandom(List<SRAppFan> fans, int numSeats, Map<Integer, String> occupationMap) {
+        if (fans.isEmpty()) return Collections.emptyList();
 
-        // 1. Build a map: occupationId -> fullName (e.g., 3 -> "Military")
-        List<SRAppOccupation> occupations = repository.findOccupations();
-        Map<Integer, String> occupationMap = new HashMap<>();
-        for (SRAppOccupation occupation : occupations) {
-            occupationMap.put(occupation.getOccupationId(), occupation.getFullName());
-        }
-
-        // 2. Build weighted list of fans:
-        //    - Military fans appear multiple times
-        //    - Non-military fans appear once
-        List<SRAppFan> weightedList = new ArrayList<>();
-
-        for (SRAppFan fan : fans) {
-            String fullName = occupationMap.get(fan.getOccupationId());
-            boolean isMilitary = fullName != null && fullName.equalsIgnoreCase("military");
-
-            // 4-to-1 ratio: military fan has 4 "tickets" in the draw, others have 1
+        // Build weighted list
+        List<SRAppFan> weighted = new ArrayList<>();
+        for (SRAppFan f : fans) {
+            String occ = occupationMap.get(f.getOccupationId());
+            boolean isMilitary = occ != null && occ.equalsIgnoreCase("Military");
             int copies = isMilitary ? 4 : 1;
-
-            for (int i = 0; i < copies; i++) {
-                weightedList.add(fan);
-            }
+            for (int i = 0; i < copies; i++) weighted.add(f);
         }
 
-        if (weightedList.isEmpty()) {
-            return List.of();
-        }
+        if (weighted.isEmpty()) return Collections.emptyList();
 
-        // 3. Shuffle the weighted list so duplicates become biased chances
-        Collections.shuffle(weightedList);
+        // Shuffle weighted tickets
+        Collections.shuffle(weighted);
 
-        // 4. Walk the weighted list, picking unique fans until we fill numSeats
+        // Walk and pick unique fans
         List<SRAppFan> winners = new ArrayList<>();
-        Set<Integer> usedFanIds = new HashSet<>(); // ensure no fan wins twice
-
-        for (SRAppFan candidate : weightedList) {
-            Integer fanId = candidate.getFanId(); // assumes SRAppFan has getFanId()
-            if (!usedFanIds.contains(fanId)) {
+        Set<Integer> seenFanIds = new HashSet<>();
+        for (SRAppFan candidate : weighted) {
+            if (candidate == null) continue;
+            Integer id = candidate.getFanId();
+            if (!seenFanIds.contains(id)) {
                 winners.add(candidate);
-                usedFanIds.add(fanId);
+                seenFanIds.add(id);
             }
+            if (winners.size() == numSeats) break;
+        }
 
-            if (winners.size() == numSeats) {
-                break; // stop once we have enough winners
+        // If we didn't fill due to weight-list exhaustion, fill randomly from remaining fans
+        if (winners.size() < numSeats) {
+            List<SRAppFan> remaining = fans.stream()
+                .filter(f -> !seenFanIds.contains(f.getFanId()))
+                .collect(Collectors.toList());
+            Collections.shuffle(remaining);
+            for (SRAppFan r : remaining) {
+                winners.add(r);
+                if (winners.size() == numSeats) break;
             }
         }
 
